@@ -9,6 +9,8 @@ X 不是用字元數算長度。依 twitter-text 的規則（設定檔 v3），�
 頂級網域不存在的不算，網址結尾的 * ) 。 這類符號不屬於網址。
 extract_urls() 是 twitter-text 3.1.0 的 extractUrlsWithIndices（JavaScript 版）移植過來的，
 由 test_x_conformance.py 用官方的 conformance 測試資料驗證。
+twitter-text 的著作權屬於 Twitter, Inc.，以 Apache License 2.0 授權
+（https://github.com/twitter/twitter-text ；授權全文見 conformance/LICENSE）。
 
 跟官方不同的地方只有 emoji：官方把一個組合型 emoji（膚色、家庭、國旗、按鍵）算 2，
 這裡每個碼位各算一次，所以只會多算、不會少算。
