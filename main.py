@@ -17,7 +17,8 @@ import mplfinance as mpf
 import pandas as pd
 import numpy as np
 
-from x_text import X_MAX_LENGTH, fit_to_x_limit, x_weighted_length
+from x_text import (X_MAX_LENGTH, compose_post, fit_to_x_limit,
+                    split_generated_text, x_weighted_length)
 
 # 載入環境變數文件
 load_dotenv()
@@ -48,15 +49,24 @@ PROMOTION_LINKS = [
     {
         'name': 'Bybit',
         'url': 'https://partner.bybit.com/b/COMEFROMX',
-        'description': '主要推廣'
+        'description': '主要推廣',
+        'cta': '立即註冊 Bybit，把握交易機會'
     },
     {
         'name': 'Ether.fi',
         'url': 'https://www.ether.fi/refer/c4fd485d',
-        'description': '美食10%回饋'
+        'description': '美食10%回饋',
+        'cta': 'Ether.fi 美食10%回饋'
     }
 ]
 PROMOTION_INDEX_FILE = '.promotion_index'  # 用於記錄輪流位置
+
+# 貼文由程式組裝：AI 寫的正文 → 問句 → hashtag → 推廣語句＋連結 → 結尾句（放得下才加）
+BODY_CHAR_LIMIT = 60  # 請 AI 把正文控制在幾個字以內；其餘部分約佔 X 上限 280 的一半
+CLOSING_LINE = '持續關注，掌握最新市場動態！'
+# AI 以前會自己加的結尾句，出現在正文裡就拿掉，免得重複
+KNOWN_CLOSING_LINES = (CLOSING_LINE, '關注我獲取更多市場分析！')
+DEFAULT_HASHTAGS = ('#加密貨幣', '#市場分析')  # AI 沒給 hashtag 時用
 
 def get_next_promotion_link():
     """輪流返回推廣連結"""
@@ -519,56 +529,41 @@ def generate_post(data_text, chart_info=None):
         print(f"🤖 使用單一模型（1 次 generate_content）: {model_id}")
         model = genai.GenerativeModel(model_id)
         
-        # 判斷是否為圖表版本
+        # AI 只寫正文和 hashtag；問句、推廣連結、結尾句由程式組裝（x_text.compose_post）
+        question = ""
         if chart_info:
             symbol = chart_info['symbol']
             symbol_name = chart_info['symbol_name']
             price = chart_info['price']
             change_pct = chart_info['change_pct']
             question = generate_engaging_question(symbol, price, change_pct, symbol_name)
-            
-            prompt = f"""請根據市場數據寫一則繁體中文推文（配圖版本）：
-
-{data_text}
-
-重點標的：{symbol_name} 現價 ${price:.2f} ({change_pct:+.1f}%)
-結尾問句：{question}
-
-要求：
-- 全文（含 hashtag 與推廣語句，不含網址）不超過 110 個字。X 把中文字、全形標點、emoji 都算 2 個字元，超過上限會發不出去
-- 重點分析當前市場趨勢
-- 語氣專業但吸引人
-- 結尾必須使用提供的問句
-- 加 2-3 個 hashtag
-- 直接輸出推文內容
-- 不要提及這是AI生成的內容
-- 最後要加上一句推廣語句，例如「關注我獲取更多市場分析！」或「持續關注，掌握最新市場動態！」等。
-- 推廣連結：{promo_link['url']} ({promo_link['name']} - {promo_link['description']})
-- 在推文中自然地融入推廣連結
-
-直接開始推文內容："""
+            focus = f"重點標的：{symbol_name} 現價 ${price:.2f} ({change_pct:+.1f}%)"
+            angle = ["重點分析當前市場趨勢", "語氣專業但吸引人"]
         else:
-            # 原版純文字推文
-            prompt = f"""請根據市場數據寫一則繁體中文推文：
+            focus = ""
+            angle = ["分析 1-2 個波動最大標的", "包含市場情緒，呼籲理性投資"]
 
-{data_text}
-
-要求：
-- 全文（含 hashtag 與推廣語句，不含網址）不超過 110 個字。X 把中文字、全形標點、emoji 都算 2 個字元，超過上限會發不出去
-- 分析 1-2 個波動最大標的
-- 包含市場情緒
-- 結尾加 2-3 個 hashtag
-- 呼籲理性投資
-- 直接輸出推文內容，不要任何開場白或說明
-- 不要提及這是AI生成的內容
-- 最後要加上一句推廣語句，例如「關注我獲取更多市場分析！」或「持續關注，掌握最新市場動態！」等。
-- 推廣連結：{promo_link['url']} ({promo_link['name']} - {promo_link['description']})
-- 在推文中自然地融入推廣連結
-
-範例格式：
-今日市場[情緒]，BTC[$價格] ([漲跌%])... [簡短分析] 理性投資，控制風險。#BTC #投資
-
-直接開始推文內容："""
+        requirements = [
+            f"只寫正文，{BODY_CHAR_LIMIT} 個字以內。"
+            "X 把中文字、全形標點、emoji 都算 2 個字元，超過上限會發不出去",
+            *angle,
+            "最後另起一行，放 2-3 個 hashtag",
+            "不要放網址、推廣語句或結尾問句，這些會由程式另外加上",
+            "不要使用 Markdown 語法（例如 **粗體**）",
+            "不要提及這是AI生成的內容",
+            "直接輸出推文內容，不要任何開場白或說明",
+        ]
+        prompt = "\n".join([
+            "請根據市場數據寫一則繁體中文推文的正文：",
+            "",
+            data_text.rstrip(),
+            *(["", focus] if focus else []),
+            "",
+            "要求：",
+            *(f"- {item}" for item in requirements),
+            "",
+            "直接開始推文內容：",
+        ])
         
         _gemini_throttle_before_request()
         try:
@@ -601,7 +596,20 @@ def generate_post(data_text, chart_info=None):
         while content.startswith(("---", "—", "-", "＊", "*")):
             content = content[3:].strip() if content.startswith("---") else content[1:].strip()
             
-        return content
+        body, hashtags = split_generated_text(
+            content, question=question, drop=KNOWN_CLOSING_LINES
+        )
+        if not body:
+            print("⚠️ AI 沒有回傳可用的正文，本次不發文。")
+            return None
+
+        return compose_post(
+            body,
+            question=question,
+            hashtags=hashtags or DEFAULT_HASHTAGS,
+            promo=f"{promo_link['cta']} 👉 {promo_link['url']}",
+            closing=CLOSING_LINE,
+        )
     
     except Exception as e:
         print(f"AI 生成失敗: {e}")
