@@ -17,6 +17,8 @@ import mplfinance as mpf
 import pandas as pd
 import numpy as np
 
+from x_text import X_MAX_LENGTH, fit_to_x_limit, x_weighted_length
+
 # 載入環境變數文件
 load_dotenv()
 
@@ -533,7 +535,7 @@ def generate_post(data_text, chart_info=None):
 結尾問句：{question}
 
 要求：
-- 不超過 200 字元（因為有配圖，需要留空間給推廣連結）
+- 全文（含 hashtag 與推廣語句，不含網址）不超過 110 個字。X 把中文字、全形標點、emoji 都算 2 個字元，超過上限會發不出去
 - 重點分析當前市場趨勢
 - 語氣專業但吸引人
 - 結尾必須使用提供的問句
@@ -552,7 +554,7 @@ def generate_post(data_text, chart_info=None):
 {data_text}
 
 要求：
-- 不超過 250 字元
+- 全文（含 hashtag 與推廣語句，不含網址）不超過 110 個字。X 把中文字、全形標點、emoji 都算 2 個字元，超過上限會發不出去
 - 分析 1-2 個波動最大標的
 - 包含市場情緒
 - 結尾加 2-3 個 hashtag
@@ -661,32 +663,18 @@ def post_to_x(content, image_path=None):
             print("5. 確認應用程式已啟用並獲得批准")
             return False
         
-        # 檢查推文長度
-        print(f"📏 推文長度: {len(content)} 字元")
-        if len(content) > 280:
-            print(f"⚠️ 推文過長！Twitter 限制 280 字元")
-            print("正在智能截短...")
-            
-            # 智能截短：優先保留 hashtag
-            if '#' in content:
-                # 找到最後一個 hashtag 的位置
-                hashtag_start = content.rfind('#')
-                hashtags = content[hashtag_start:]
-                main_content = content[:hashtag_start].strip()
-                
-                # 計算可用長度 (保留 hashtags + 一些空間)
-                available_length = 275 - len(hashtags) 
-                if len(main_content) > available_length:
-                    content = main_content[:available_length].rstrip() + "... " + hashtags
-                else:
-                    content = main_content + " " + hashtags
-            else:
-                # 沒有 hashtag 就直接截短
-                content = content[:277] + "..."
-                
-            print(f"✂️ 截短後長度: {len(content)} 字元")
+        # 檢查推文長度（X 的算法：中文字、全形標點、emoji 算 2，網址固定算 23）
+        weighted_length = x_weighted_length(content)
+        print(f"📏 推文長度: {weighted_length}/{X_MAX_LENGTH}（X 的算法；len() 是 {len(content)} 字元）")
+        if weighted_length > X_MAX_LENGTH:
+            print("⚠️ 推文過長，正在截短...")
+            content = fit_to_x_limit(content)
+            print(f"✂️ 截短後長度: {x_weighted_length(content)}/{X_MAX_LENGTH}")
+            print("======= 截短後的貼文 =======")
+            print(content)
+            print("============================")
         else:
-            print("✅ 長度符合 Twitter 限制")
+            print("✅ 長度符合 X 的限制")
         
         # 上傳圖片 (如果有)
         media_id = None
