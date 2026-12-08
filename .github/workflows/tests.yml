@@ -23,7 +23,7 @@ jobs:
 
     # 測試只用標準函式庫，不需要安裝套件，也不需要任何金鑰
     - name: Check syntax
-      run: python -m py_compile main.py x_text.py x_tlds.py
+      run: python -m py_compile main.py post_prompt.py x_text.py x_tlds.py
 
     - name: Run unit tests
       run: python -m unittest -v

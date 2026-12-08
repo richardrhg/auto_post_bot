@@ -17,6 +17,7 @@ import mplfinance as mpf
 import pandas as pd
 import numpy as np
 
+from post_prompt import build_post_prompt, find_day_change, pick_question
 from x_text import (X_MAX_LENGTH, compose_post, fit_to_x_limit,
                     split_generated_text, x_weighted_length)
 
@@ -63,6 +64,8 @@ PROMOTION_INDEX_FILE = '.promotion_index'  # 用於記錄輪流位置
 
 # 貼文由程式組裝：AI 寫的正文 → 問句 → hashtag → 推廣語句＋連結 → 結尾句（放得下才加）
 BODY_CHAR_LIMIT = 60  # 請 AI 把正文控制在幾個字以內；其餘部分約佔 X 上限 280 的一半
+CHART_PERIOD = '5d'  # 走勢圖涵蓋的期間；結尾問句依這段期間的漲跌決定
+CHART_PERIOD_LABEL = '近 5 日'  # 告訴 AI 上面那段期間怎麼稱呼，兩個要一起改
 CLOSING_LINE = '持續關注，掌握最新市場動態！'
 # AI 以前會自己加的結尾句，出現在正文裡就拿掉，免得重複
 KNOWN_CLOSING_LINES = (CLOSING_LINE, '關注我獲取更多市場分析！')
@@ -500,16 +503,9 @@ def _is_gemini_quota_or_rate_limit_error(exc: BaseException) -> bool:
     return any(m in msg for m in markers)
 
 
-def generate_engaging_question(symbol, price, change_pct, symbol_name):
-    """生成吸引人的問句"""
-    if change_pct > 5:
-        return f"{symbol_name}突破${price:.0f}！下一個目標是多少？"
-    elif change_pct < -5:
-        return f"{symbol_name}跌破${price:.0f}後，何時反彈？"
-    elif abs(change_pct) < 2:
-        return f"{symbol_name}在${price:.0f}附近震盪，突破方向是？"
-    else:
-        return f"{symbol_name}現報${price:.0f}，接下來會如何？"
+def generate_engaging_question(symbol, price, change_pct, symbol_name, day_change=None):
+    """生成吸引人的問句（規則在 post_prompt.pick_question）"""
+    return pick_question(symbol_name, price, change_pct, day_change)
 
 def generate_post(data_text, chart_info=None):
     """傳送數據給 AI 寫文案。失敗時回傳 None（請勿把錯誤字串當推文發布）。
@@ -529,41 +525,20 @@ def generate_post(data_text, chart_info=None):
         print(f"🤖 使用單一模型（1 次 generate_content）: {model_id}")
         model = genai.GenerativeModel(model_id)
         
-        # AI 只寫正文和 hashtag；問句、推廣連結、結尾句由程式組裝（x_text.compose_post）
+        # AI 只寫正文和 hashtag；問句、推廣連結、結尾句由程式組裝（x_text.compose_post）。
+        # 問句和走勢圖那段期間的漲跌一起給 AI 當背景，正文才不會跟問句講相反的方向。
         question = ""
         if chart_info:
-            symbol = chart_info['symbol']
-            symbol_name = chart_info['symbol_name']
-            price = chart_info['price']
-            change_pct = chart_info['change_pct']
-            question = generate_engaging_question(symbol, price, change_pct, symbol_name)
-            focus = f"重點標的：{symbol_name} 現價 ${price:.2f} ({change_pct:+.1f}%)"
-            angle = ["重點分析當前市場趨勢", "語氣專業但吸引人"]
-        else:
-            focus = ""
-            angle = ["分析 1-2 個波動最大標的", "包含市場情緒，呼籲理性投資"]
-
-        requirements = [
-            f"只寫正文，{BODY_CHAR_LIMIT} 個字以內。"
-            "X 把中文字、全形標點、emoji 都算 2 個字元，超過上限會發不出去",
-            *angle,
-            "最後另起一行，放 2-3 個 hashtag",
-            "不要放網址、推廣語句或結尾問句，這些會由程式另外加上",
-            "不要使用 Markdown 語法（例如 **粗體**）",
-            "不要提及這是AI生成的內容",
-            "直接輸出推文內容，不要任何開場白或說明",
-        ]
-        prompt = "\n".join([
-            "請根據市場數據寫一則繁體中文推文的正文：",
-            "",
-            data_text.rstrip(),
-            *(["", focus] if focus else []),
-            "",
-            "要求：",
-            *(f"- {item}" for item in requirements),
-            "",
-            "直接開始推文內容：",
-        ])
+            question = generate_engaging_question(
+                chart_info['symbol'],
+                chart_info['price'],
+                chart_info['change_pct'],
+                chart_info['symbol_name'],
+                day_change=find_day_change(data_text, chart_info['symbol_name']),
+            )
+        prompt = build_post_prompt(
+            data_text, BODY_CHAR_LIMIT, focus=chart_info, question=question
+        )
         
         _gemini_throttle_before_request()
         try:
@@ -788,12 +763,13 @@ if __name__ == "__main__":
         chart_info = None
         try:
             # 生成比特幣圖表作為主要分析
-            chart_result = create_price_chart('BTC', '比特幣', '5d')
+            chart_result = create_price_chart('BTC', '比特幣', CHART_PERIOD)
             if chart_result and len(chart_result) == 3:
                 chart_path, current_price, change_pct = chart_result
                 chart_info = {
                     'price': current_price,
-                    'change_pct': change_pct,
+                    'change_pct': change_pct,  # 走勢圖那段期間的漲跌，不是 24 小時
+                    'period_label': CHART_PERIOD_LABEL,
                     'symbol': 'BTC',
                     'symbol_name': '比特幣'
                 }
